@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-installation-logging: installation logging component model.
 //!
 //! Real implementation: loggings, events, validation, deterministic storage.
