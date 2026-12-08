@@ -1,164 +1,47 @@
-//! SigmaOS-installation-logging — CLI over the persistent logging store.
-//!
-//! Commands:
-//!   logging add <id> <name> [kind] [detail]
-//!   logging list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
-//!
-//! Store location: `--store PATH`, `$SIGMAOS_INSTALLATION_LOGGING_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/installation-logging.db`.
-
-use std::path::PathBuf;
-use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use installation_logging::{Event, InstallationLogging, Logging};
-
-fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("sigmaos-installation-logging: {msg}");
-    ExitCode::FAILURE
+fn human(n: u64) -> String {
+    if n >= 1 << 20 {
+        format!("{:.1}M", n as f64 / (1 << 20) as f64)
+    } else if n >= 1 << 10 {
+        format!("{:.1}K", n as f64 / (1 << 10) as f64)
+    } else {
+        format!("{n}")
+    }
 }
 
-fn usage() -> ! {
-    eprintln!(
-        "usage: sigmaos-installation-logging [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 logging add <id> <name> [kind] [detail]\n\
-         \x20 logging list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
+fn main() {
+    let logs = installation_logging::discover();
+    if logs.is_empty() {
+        println!("no installer logs found");
+        return;
+    }
+    println!(
+        "installer version: {:?}",
+        installation_logging::installer_version()
     );
-    std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_INSTALLATION_LOGGING_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/installation-logging.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/installation-logging.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("installation-logging.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
+    println!("{} log files:", logs.len());
+    for f in &logs {
+        println!("  {:>8} {} ({})", human(f.size), f.path, f.installer);
+    }
+    println!("--- scan ---");
+    for f in logs
+        .iter()
+        .filter(|f| !f.path.ends_with(".gz") || f.size < 5_000_000)
+    {
+        match installation_logging::read_log(&f.path) {
+            Ok(t) => {
+                let r = installation_logging::scan(&t);
+                println!(
+                    "{}: {} lines, E{} W{} C{}",
+                    f.path, r.lines, r.by_severity[3], r.by_severity[2], r.by_severity[4]
+                );
+                for (ln, l) in r.error_lines.iter().take(3) {
+                    println!("  L{ln}: {l}");
+                }
+                for (ln, l) in r.critical_lines.iter().take(2) {
+                    println!("  L{ln} CRIT: {l}");
+                }
             }
-        } else {
-            rest.push(a.clone());
+            Err(e) => println!("{}: {e}", f.path),
         }
     }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
-    }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-    let mut store = match InstallationLogging::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "logging" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_logging(Logging {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for it in store.loggings() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
-            }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("loggings: {}", store.logging_count());
-            println!("events: {}", store.event_count());
-        }
-        _ => usage(),
-    }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }

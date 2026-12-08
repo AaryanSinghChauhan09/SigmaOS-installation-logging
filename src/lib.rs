@@ -1,240 +1,188 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-installation-logging: installation logging component model.
+//! SigmaOS-installation-logging — installer log discovery & triage.
 //!
-//! Real implementation: loggings, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Locates logs from common installers (casper/ubiquity, calamares,
+//! anaconda, autoyast, subiquity), classifies severity, and
+//! extracts failure lines.
 
-use std::collections::BTreeMap;
-use std::fmt;
+/// Known installer log locations.
+pub const INSTALLER_DIRS: &[(&str, &str)] = &[
+    ("/var/log/installer", "casper/ubiquity (live session)"),
+    ("/var/log/calamares", "calamares"),
+    ("/var/log/anaconda", "anaconda (RHEL-family)"),
+    ("/var/log/autoyast", "autoyast (SUSE)"),
+    ("/var/log/subiquity", "subiquity (Ubuntu server)"),
+    ("/var/log/installer/syslog", "casper syslog"),
+    ("/var/log/syslog", "system syslog"),
+];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Logging {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+/// Severity classification for a log line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Info,
+    Notice,
+    Warning,
+    Error,
+    Critical,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
-}
-
-#[derive(Debug)]
-pub enum InstallationLoggingError {
-    EmptyLoggingName,
-    DuplicateLogging(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for InstallationLoggingError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyLoggingName => write!(f, "logging name must not be empty"),
-            Self::DuplicateLogging(id) => write!(f, "duplicate logging {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
+pub fn classify(line: &str) -> Severity {
+    let l = line.to_lowercase();
+    if l.contains("critical")
+        || l.contains("panic")
+        || l.contains("segfault")
+        || l.contains("traceback")
+    {
+        Severity::Critical
+    } else if l.contains("error")
+        || l.contains("failed")
+        || l.contains("failure")
+        || l.contains("denied")
+    {
+        Severity::Error
+    } else if l.contains("warn") || l.contains("warning") {
+        Severity::Warning
+    } else if l.contains("notice") {
+        Severity::Notice
+    } else {
+        Severity::Info // includes "info"-prefixed lines
     }
 }
 
-impl std::error::Error for InstallationLoggingError {}
-
-pub struct InstallationLogging {
-    pub name: String,
-    loggings: BTreeMap<String, Logging>,
-    events: BTreeMap<String, Event>,
+/// A log file found.
+#[derive(Debug, Clone)]
+pub struct LogFile {
+    pub path: String,
+    pub installer: String,
+    pub size: u64,
+    pub compressed: bool,
 }
 
-impl InstallationLogging {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            loggings: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_logging(&mut self, item: Logging) -> Result<(), InstallationLoggingError> {
-        if item.name.trim().is_empty() {
-            return Err(InstallationLoggingError::EmptyLoggingName);
-        }
-        let id = item.id.clone();
-        if self.loggings.contains_key(&id) {
-            return Err(InstallationLoggingError::DuplicateLogging(id.clone()));
-        }
-        self.loggings.insert(id, item);
-        Ok(())
-    }
-
-    pub fn logging_count(&self) -> usize {
-        self.loggings.len()
-    }
-
-    pub fn get_logging(&self, id: &str) -> Option<&Logging> {
-        self.loggings.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), InstallationLoggingError> {
-        if event.subject.trim().is_empty() {
-            return Err(InstallationLoggingError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn loggings(&self) -> impl Iterator<Item = &Logging> {
-        self.loggings.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.loggings.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, InstallationLoggingError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(InstallationLoggingError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || InstallationLoggingError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_logging(Logging {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+/// Discover installer logs present on the system.
+pub fn discover() -> Vec<LogFile> {
+    let mut out = Vec::new();
+    for (path, inst) in INSTALLER_DIRS {
+        let p = std::path::Path::new(path);
+        if p.is_dir() {
+            if let Ok(rd) = std::fs::read_dir(p) {
+                for e in rd.flatten() {
+                    if let Ok(md) = e.metadata() {
+                        if md.is_file() {
+                            let name = e.file_name().to_string_lossy().to_string();
+                            out.push(LogFile {
+                                path: e.path().to_string_lossy().to_string(),
+                                installer: inst.to_string(),
+                                size: md.len(),
+                                compressed: name.ends_with(".gz")
+                                    || name.ends_with(".bz2")
+                                    || name.ends_with(".xz"),
+                            });
+                        }
+                    }
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+            }
+        } else if p.is_file() {
+            out.push(LogFile {
+                path: path.to_string(),
+                installer: inst.to_string(),
+                size: std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+                compressed: path.ends_with(".gz"),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// Read a log file (transparent gzip via zcat for .gz).
+pub fn read_log(path: &str) -> Result<String, String> {
+    if path.ends_with(".gz") {
+        let out = std::process::Command::new("zcat")
+            .arg(path)
+            .output()
+            .map_err(|e| format!("zcat: {e}"))?;
+        return Ok(String::from_utf8_lossy(&out.stdout).to_string());
+    }
+    std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))
+}
+
+/// Scan a log for problems.
+#[derive(Debug, Default)]
+pub struct ScanResult {
+    pub lines: usize,
+    pub by_severity: [usize; 5], // Info Notice Warning Error Critical
+    pub error_lines: Vec<(usize, String)>,
+    pub critical_lines: Vec<(usize, String)>,
+}
+
+pub fn scan(text: &str) -> ScanResult {
+    let mut r = ScanResult::default();
+    for (i, line) in text.lines().enumerate() {
+        r.lines += 1;
+        let sev = classify(line);
+        r.by_severity[sev as usize] += 1;
+        if sev >= Severity::Error {
+            let entry = (i + 1, line.trim().chars().take(200).collect());
+            if sev >= Severity::Critical {
+                r.critical_lines.push(entry);
+            } else {
+                r.error_lines.push(entry);
             }
         }
-        Ok(store)
     }
+    r
+}
+
+/// Ubiquity/casper version file content.
+pub fn installer_version() -> Option<String> {
+    std::fs::read_to_string("/var/log/installer/version")
+        .ok()
+        .map(|s| s.trim().to_string())
+}
+
+/// Partman log: count partition operations.
+pub fn partman_summary(text: &str) -> (usize, usize) {
+    let mut parts = 0;
+    let mut ops = 0;
+    for l in text.lines() {
+        if l.contains("partition") || l.contains("Partition") {
+            parts += 1;
+        }
+        if l.contains("mkfs") || l.contains("mkswap") || l.contains("mount") {
+            ops += 1;
+        }
+    }
+    (parts, ops)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_logging(id: &str, name: &str) -> Logging {
-        Logging {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn severity_classes() {
+        assert_eq!(classify("info: started"), Severity::Info);
+        assert_eq!(classify("WARNING: something"), Severity::Warning);
+        assert_eq!(classify("Error: failed to mount"), Severity::Error);
+        assert_eq!(classify("critical: panic"), Severity::Critical);
+        assert_eq!(
+            classify("Traceback (most recent call last)"),
+            Severity::Critical
+        );
     }
 
     #[test]
-    fn test_create() {
-        let m = InstallationLogging::new("InstallationLogging");
-        assert_eq!(m.name, "InstallationLogging");
-        assert_eq!(m.logging_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn scan_counts() {
+        let t = "info ok\nwarning hmm\nerror bad\ncritical worse\n";
+        let r = scan(t);
+        assert_eq!(r.lines, 4);
+        assert_eq!(r.error_lines.len(), 1);
+        assert_eq!(r.critical_lines.len(), 1);
     }
 
     #[test]
-    fn test_add_logging() {
-        let mut m = InstallationLogging::new("InstallationLogging");
-        m.add_logging(sample_logging("a1", "Alpha")).unwrap();
-        assert_eq!(m.logging_count(), 1);
-        assert!(m.get_logging("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = InstallationLogging::new("InstallationLogging");
-        assert!(m.add_logging(sample_logging("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = InstallationLogging::new("InstallationLogging");
-        m.add_logging(sample_logging("x", "One")).unwrap();
-        assert!(m.add_logging(sample_logging("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = InstallationLogging::new("InstallationLogging");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn discover_finds_installer_dir() {
+        let v = discover();
+        // host has /var/log/installer (casper)
+        assert!(v.iter().any(|f| f.installer.contains("casper")));
     }
 }
