@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-installation-logging — installer log discovery & triage.
 //!
 //! Locates logs from common installers (casper/ubiquity, calamares,

@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 fn human(n: u64) -> String {
     if n >= 1 << 20 {
         format!("{:.1}M", n as f64 / (1 << 20) as f64)
