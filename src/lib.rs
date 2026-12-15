@@ -187,17 +187,12 @@ mod tests {
     #[test]
     fn discover_finds_installer_dir() {
         // Arrange — a fake installer log tree in a temp dir
-        let tmp = std::env::temp_dir().join(format!(
-            "sigmaos-instlog-{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("sigmaos-instlog-{}", std::process::id()));
         let inst_dir = tmp.join("installer");
         std::fs::create_dir_all(&inst_dir).unwrap();
         std::fs::write(inst_dir.join("syslog"), "info ok\n").unwrap();
-        let dirs: &[(&str, &str)] = &[(
-            inst_dir.to_str().unwrap(),
-            "casper/ubiquity (live session)",
-        )];
+        let dirs: &[(&str, &str)] =
+            &[(inst_dir.to_str().unwrap(), "casper/ubiquity (live session)")];
 
         // Act
         let v = discover_dirs(dirs);
