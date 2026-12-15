@@ -60,8 +60,12 @@ pub struct LogFile {
 
 /// Discover installer logs present on the system.
 pub fn discover() -> Vec<LogFile> {
+    discover_dirs(INSTALLER_DIRS)
+}
+
+fn discover_dirs(dirs: &[(&str, &str)]) -> Vec<LogFile> {
     let mut out = Vec::new();
-    for (path, inst) in INSTALLER_DIRS {
+    for (path, inst) in dirs {
         let p = std::path::Path::new(path);
         if p.is_dir() {
             if let Ok(rd) = std::fs::read_dir(p) {
@@ -182,8 +186,26 @@ mod tests {
 
     #[test]
     fn discover_finds_installer_dir() {
-        let v = discover();
-        // host has /var/log/installer (casper)
-        assert!(v.iter().any(|f| f.installer.contains("casper")));
+        // Arrange — a fake installer log tree in a temp dir
+        let tmp = std::env::temp_dir().join(format!(
+            "sigmaos-instlog-{}",
+            std::process::id()
+        ));
+        let inst_dir = tmp.join("installer");
+        std::fs::create_dir_all(&inst_dir).unwrap();
+        std::fs::write(inst_dir.join("syslog"), "info ok\n").unwrap();
+        let dirs: &[(&str, &str)] = &[(
+            inst_dir.to_str().unwrap(),
+            "casper/ubiquity (live session)",
+        )];
+
+        // Act
+        let v = discover_dirs(dirs);
+
+        // Assert
+        assert_eq!(v.len(), 1);
+        assert!(v[0].installer.contains("casper"));
+        assert!(v[0].path.ends_with("syslog"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
