@@ -1,6 +1,6 @@
 ---
 name: sigmaos-installation-logging-maintenance
-description: Maintain SigmaOS-installation-logging (system): Installation Logging
+description: "Maintain SigmaOS-installation-logging (system): Installation Logging"
 ---
 
 # SigmaOS-installation-logging Maintenance & Parity Skill
