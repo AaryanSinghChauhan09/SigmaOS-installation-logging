@@ -7,7 +7,7 @@ description = "Installation Logging"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-installation-logging"]
 depends_on = []
 
 [maturity]
