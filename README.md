@@ -1,6 +1,6 @@
 # SigmaOS-installation-logging
 
-- **Description:** Installation Logging
+- **Description:** Installer log discovery & triage.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~254 non-empty LOC
 - **Tests:** `tests/` present

@@ -3,7 +3,7 @@ name = "SigmaOS-installation-logging"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Installation Logging"
+description = "Installer log discovery & triage."
 upstream = []
 
 [contract]

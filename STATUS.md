@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Installation Logging
+- **Description:** Installer log discovery & triage.
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-installation-logging` · Version `0.1.0` · Kind `installer` · Category `Installer`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No

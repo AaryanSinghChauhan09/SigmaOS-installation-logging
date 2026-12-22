@@ -1,6 +1,6 @@
 # SigmaOS-installation-logging Component Wiki
 
-Installation Logging
+Installer log discovery & triage.
 
 ## Component contract
 
