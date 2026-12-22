@@ -4,7 +4,7 @@ Installation Logging
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-installation-logging`
 - **Maturity:** Implemented
 - **Language:** rust
 
