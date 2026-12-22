@@ -3,7 +3,7 @@ name = "SigmaOS-installation-logging"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "Installation Logging"
+description = "Installer log discovery & triage."
 
 [lib]
 name = "installation_logging"
